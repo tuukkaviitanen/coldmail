@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>coldmail.fi</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #03081a;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Crisp nearest-neighbor scaling, borderless and centered */
+    canvas#pixelCanvas {
+      image-rendering: -moz-crisp-edges;
+      image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      width: 100vw;
+      height: 100vh;
+      max-width: 177.78vh; /* 16:9 aspect ratio lock */
+      max-height: 56.25vw;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="pixelCanvas" width="320" height="180"></canvas>
+
+  <script>
+    /**
+     * Minimalist, borderless 16-bit pixel art scene (320x180 native resolution).
+     * 3-frame ambient loop: falling snow, drifting curly chimney smoke, subtle
+     * starlight, and a warm flickering fireplace window—while the frozen guy
+     * inside the ice cube remains completely motionless.
+     */
+    const canvas = document.getElementById('pixelCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    const W = 320;
+    const H = 180;
+
+    let currentFrame = 0; // 0, 1, 2
+    const FRAME_INTERVAL = 480; // ms per frame for a calm, cozy cadence
+    let lastTimestamp = 0;
+    let accumulator = 0;
+
+    function pxRect(x, y, w, h, color) {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    }
+
+    function px(x, y, color) {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+    }
+
+    function pxSpan(x1, x2, y, color) {
+      const start = Math.min(x1, x2);
+      const width = Math.abs(x2 - x1) + 1;
+      pxRect(start, y, width, 1, color);
+    }
+
+    // Deterministic stars
+    const stars = [];
+    (function initStars() {
+      let seed = 1337;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+      for (let i = 0; i < 68; i++) {
+        stars.push({
+          x: Math.floor(rand() * W),
+          y: Math.floor(rand() * 96),
+          size: rand() > 0.84 ? 2 : 1,
+          twinklePhase: i % 3
+        });
+      }
+    })();
+
+    // Deterministic gentle snowfall
+    const snowflakes = [];
+    (function initSnow() {
+      let seed = 90210;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+      for (let i = 0; i < 150; i++) {
+        snowflakes.push({
+          baseX: Math.floor(rand() * W),
+          baseY: Math.floor(rand() * 172),
+          speedY: rand() > 0.45 ? 3 : 2,
+          driftX: rand() > 0.55 ? -1 : 0,
+          big: rand() > 0.87
+        });
+      }
+    })();
+
+    /**
+     * 1. MIDNIGHT SKY & SUBTLE TWINKLING STARS
+     */
+    function drawSky(frame) {
+      pxRect(0, 0, W, 32, '#040b24');
+      pxRect(0, 32, W, 34, '#061133');
+      pxRect(0, 66, W, 38, '#081742');
+
+      // Dithered horizon transitions
+      for (let x = 0; x < W; x += 2) {
+        px(x, 31, '#061133');
+        px(x + 1, 32, '#040b24');
+        px(x, 65, '#081742');
+        px(x + 1, 66, '#061133');
+      }
+
+      stars.forEach((s) => {
+        const bright = (s.twinklePhase === frame);
+        const col = bright ? '#f8fafc' : '#64748b';
+        px(s.x, s.y, col);
+        if (s.size === 2 && bright) {
+          px(s.x + 1, s.y, '#94a3b8');
+          px(s.x, s.y + 1, '#94a3b8');
+        }
+      });
+    }
+
+    /**
+     * 2. LAYERED SNOW-DUSTED PINE TREES
+     */
+    function drawPineTree(cx, baseY, height, maxHalfW, seedOffset) {
+      const trunkW = Math.max(4, Math.floor(maxHalfW * 0.28));
+      const trunkH = Math.floor(height * 0.22);
+      const trunkX = cx - Math.floor(trunkW / 2);
+      const trunkY = baseY - trunkH;
+
+      pxRect(trunkX, trunkY, trunkW, trunkH, '#3b1d08');
+      pxRect(trunkX + 1, trunkY, Math.max(1, trunkW - 2), trunkH, '#63320e');
+      pxRect(trunkX + 1, trunkY, 1, trunkH, '#854617');
+
+      const foliageTop = baseY - height;
+      const foliageBottom = trunkY + 3;
+      const foliageH = foliageBottom - foliageTop;
+      const tiers = 5;
+
+      for (let t = 0; t < tiers; t++) {
+        const tierTop = foliageTop + Math.floor((t * foliageH) / (tiers + 0.6));
+        const tierBot = foliageTop + Math.floor(((t + 1.45) * foliageH) / (tiers + 0.4));
+        const tierH = Math.max(6, tierBot - tierTop);
+        const tierHalfW = Math.floor(maxHalfW * ((t + 1.1) / (tiers + 0.5)));
+
+        for (let row = 0; row < tierH; row++) {
+          const y = tierTop + row;
+          if (y > foliageBottom) break;
+
+          const progress = row / tierH;
+          const jag = ((row + t + seedOffset) % 3 === 0) ? 1 : 0;
+          const halfSpan = Math.max(1, Math.floor(progress * tierHalfW) + jag);
+
+          pxSpan(cx - halfSpan, cx + halfSpan, y, '#0b4619');
+          if (halfSpan > 1) {
+            pxSpan(cx - halfSpan + 1, cx + halfSpan - 1, y, '#136f24');
+          }
+          if (halfSpan > 2) {
+            pxSpan(cx - halfSpan + 1, cx - 1, y, '#1f8e32');
+          }
+
+          // Snow dusting on upper boughs
+          if (row <= 1 || (row === 2 && (t + seedOffset) % 2 === 0)) {
+            pxSpan(cx - halfSpan, cx + Math.floor(halfSpan * 0.6), y, '#cbd5e1');
+            if (halfSpan > 2) {
+              pxSpan(cx - halfSpan + 1, cx, y, '#f8fafc');
+            }
+          } else if (row === tierH - 1 && halfSpan > 3) {
+            px(cx - halfSpan, y - 1, '#f8fafc');
+            px(cx - halfSpan + 1, y - 1, '#cbd5e1');
+            px(cx + halfSpan, y - 1, '#94a3b8');
+          }
+        }
+      }
+    }
+
+    /**
+     * 3. SNOWY GROUND & SHOVELED PATH
+     */
+    function drawGroundAndPath() {
+      for (let x = 0; x < W; x++) {
+        const hillY = 96 + Math.round(Math.sin(x * 0.022) * 3 - Math.cos(x * 0.015) * 2);
+        pxRect(x, hillY, 1, H - hillY, '#e2e8f0');
+        pxRect(x, hillY, 1, 2, '#f8fafc');
+        if ((x + hillY) % 17 === 0) {
+          pxRect(x, hillY + 8, 6, 1, '#cbd5e1');
+        }
+      }
+
+      // Foreground packed gray street/driveway
+      for (let x = 0; x < W; x++) {
+        const roadTop = 156 + Math.round(Math.sin(x * 0.03) * 1.5);
+        pxRect(x, roadTop, 1, H - roadTop, '#64748b');
+        pxRect(x, roadTop, 1, 2, '#94a3b8');
+        if ((x * 7) % 13 === 0) pxRect(x, roadTop + 5, 4, 1, '#475569');
+        if ((x * 11) % 19 === 0) pxRect(x, roadTop + 12, 6, 1, '#cbd5e1');
+        if ((x * 5) % 23 === 0) pxRect(x, roadTop + 18, 5, 1, '#475569');
+      }
+
+      // Shoveled path leading from cabin door toward the street
+      for (let y = 112; y <= 162; y++) {
+        const t = (y - 112) / 50;
+        const centerX = Math.round(182 - t * 22 + Math.sin(t * Math.PI) * -6);
+        const halfWidth = Math.round(9 + t * 18);
+
+        const leftX = centerX - halfWidth;
+        const rightX = centerX + halfWidth;
+
+        pxRect(leftX - 2, y, 2, 1, '#94a3b8');
+        pxRect(rightX + 1, y, 2, 1, '#94a3b8');
+        pxSpan(leftX, rightX, y, '#64748b');
+
+        for (let pxX = leftX + 1; pxX < rightX; pxX++) {
+          const hash = (pxX * 31 + y * 17) % 11;
+          if (hash === 0 || hash === 1) {
+            px(pxX, y, '#475569');
+          } else if (hash === 4) {
+            px(pxX, y, '#94a3b8');
+          }
+        }
+      }
+    }
+
+    /**
+     * 4. COZY LOG CABIN, FLICKERING FIREPLACE WINDOW & CURLY SMOKE
+     */
+    function drawCabin(frame) {
+      const cabinX = 146;
+      const cabinY = 74;
+      const cabinW = 58;
+      const cabinH = 38;
+
+      // Stone Chimney
+      const chimX = cabinX + 7;
+      const chimY = cabinY - 14;
+      pxRect(chimX, chimY, 10, 18, '#334155');
+      pxRect(chimX + 1, chimY + 1, 8, 16, '#475569');
+      pxRect(chimX + 1, chimY + 1, 3, 3, '#64748b');
+      pxRect(chimX + 5, chimY + 5, 4, 3, '#64748b');
+      pxRect(chimX + 2, chimY + 10, 4, 3, '#64748b');
+      pxRect(chimX - 1, chimY - 2, 12, 3, '#f8fafc');
+      pxRect(chimX, chimY, 10, 1, '#cbd5e1');
+
+      // Curly loop-de-loop chimney smoke drifting gently across 3 frames
+      drawChimneySmoke(chimX + 5, chimY - 4, frame);
+
+      // Cabin Wooden Log Walls
+      pxRect(cabinX, cabinY + 12, cabinW, cabinH - 12, '#3b1a07');
+      for (let row = 0; row < cabinH - 12; row += 4) {
+        const ly = cabinY + 12 + row;
+        pxRect(cabinX + 1, ly, cabinW - 2, 3, '#6b3410');
+        pxRect(cabinX + 1, ly, cabinW - 2, 1, '#8c4719');
+        pxRect(cabinX + 1, ly + 3, cabinW - 2, 1, '#2d1305');
+      }
+
+      // Gable Triangle Wall under Roof
+      const peakX = cabinX + Math.floor(cabinW / 2);
+      const peakY = cabinY - 12;
+      for (let y = peakY; y <= cabinY + 12; y++) {
+        const progress = (y - peakY) / 24;
+        const halfW = Math.floor(progress * (cabinW / 2));
+        pxSpan(peakX - halfW, peakX + halfW, y, (y % 4 === 0) ? '#2d1305' : '#6b3410');
+        if (halfW > 2 && y % 4 === 1) {
+          pxSpan(peakX - halfW + 1, peakX + halfW - 1, y, '#8c4719');
+        }
+      }
+
+      // Snow-Laden Pitched Roof
+      for (let i = 0; i <= 28; i++) {
+        const ry = peakY - 2 + i;
+        const leftEdge = peakX - i - 4;
+        const rightEdge = peakX + i + 4;
+        pxSpan(leftEdge, rightEdge, ry, '#240f04');
+        pxSpan(leftEdge + 1, rightEdge - 1, ry - 1, '#4f240b');
+        if (i < 26) {
+          pxSpan(leftEdge, leftEdge + 4, ry - 2, '#f8fafc');
+          pxSpan(rightEdge - 4, rightEdge, ry - 2, '#cbd5e1');
+        }
+      }
+      pxRect(peakX - 3, peakY - 4, 7, 3, '#f8fafc');
+
+      // --- FLICKERING FIREPLACE WINDOW ---
+      const winX = cabinX + 8;
+      const winY = cabinY + 15;
+
+      // 3-frame warm hearth palette shifts (gentle organic fireplace flicker)
+      const fireStates = [
+        { base: '#e58e26', mid: '#f8c291', hot: '#fad390', edge: '#d35400', snowGlow: 'rgba(248, 194, 145, 0.22)' },
+        { base: '#d35400', mid: '#e58e26', hot: '#f8c291', edge: '#b33900', snowGlow: 'rgba(229, 142, 38, 0.14)' },
+        { base: '#f8c291', mid: '#fad390', hot: '#fff3cd', edge: '#e58e26', snowGlow: 'rgba(250, 211, 144, 0.28)' }
+      ];
+      const fire = fireStates[frame];
+
+      // Dark wooden window frame
+      pxRect(winX - 1, winY - 1, 14, 13, '#240f04');
+
+      // Base warm firelight fill
+      pxRect(winX, winY, 12, 11, fire.base);
+
+      // Upper & corner hearth shading
+      pxRect(winX, winY, 12, 2, fire.edge);
+      pxRect(winX + 1, winY + 2, 10, 7, fire.mid);
+
+      // Dancing fireplace flame tongues in lower panes across frames
+      if (frame === 0) {
+        pxRect(winX + 1, winY + 6, 4, 4, fire.hot);
+        pxRect(winX + 7, winY + 7, 4, 3, fire.hot);
+        px(winX + 2, winY + 5, fire.hot);
+      } else if (frame === 1) {
+        pxRect(winX + 2, winY + 7, 3, 3, fire.hot);
+        pxRect(winX + 7, winY + 6, 3, 4, fire.hot);
+        px(winX + 8, winY + 5, fire.hot);
+      } else {
+        pxRect(winX + 1, winY + 5, 4, 5, fire.hot);
+        pxRect(winX + 7, winY + 5, 4, 5, fire.hot);
+        px(winX + 3, winY + 4, fire.hot);
+        px(winX + 9, winY + 4, fire.hot);
+      }
+
+      // Cross-paned wooden mullions
+      pxRect(winX + 5, winY, 2, 11, '#3b1a07');
+      pxRect(winX, winY + 5, 12, 1, '#3b1a07');
+
+      // Snow sill under window catching warm firelight
+      pxRect(winX - 1, winY + 12, 14, 2, '#f1f5f9');
+      ctx.fillStyle = fire.snowGlow;
+      ctx.fillRect(winX - 2, winY + 12, 16, 4);
+
+      // Subtle warm fireplace glow cast onto the snowbank right below the cabin window
+      ctx.fillStyle = fire.snowGlow;
+      ctx.fillRect(winX - 4, cabinY + 38, 20, 5);
+      ctx.fillRect(winX - 1, cabinY + 43, 14, 3);
+
+      // Red Wooden Door
+      const doorX = cabinX + 34;
+      const doorY = cabinY + 16;
+      pxRect(doorX - 1, doorY - 1, 15, 23, '#240f04');
+      pxRect(doorX, doorY, 13, 22, '#6e1414');
+      pxRect(doorX + 1, doorY + 1, 11, 20, '#8c1d1d');
+      pxRect(doorX + 4, doorY + 1, 1, 20, '#6e1414');
+      pxRect(doorX + 8, doorY + 1, 1, 20, '#6e1414');
+      pxRect(doorX + 10, doorY + 11, 2, 2, '#e58e26');
+    }
+
+    /**
+     * Curly loop-de-loop chimney smoke drifting gently upward across 3 frames
+     */
+    function drawChimneySmoke(sx, sy, frame) {
+      const basePoints = [
+        [0, 0], [1, -2], [3, -4], [5, -6], [6, -9], [5, -12],
+        [2, -13], [0, -11], [1, -9], [4, -9], [7, -11], [10, -14],
+        [12, -18], [13, -22], [11, -26], [8, -28], [6, -26], [8, -24],
+        [12, -25], [16, -29], [18, -34], [17, -39], [14, -42]
+      ];
+
+      basePoints.forEach(([dx, dy], idx) => {
+        const waveX = Math.round(Math.sin((idx * 0.55) + (frame * 2.1)) * 1.2);
+        const shiftY = -frame;
+        const x = sx + dx + waveX;
+        const y = sy + dy + shiftY;
+
+        if (y > 2) {
+          const color = idx < 8 ? '#cbd5e1' : (idx < 16 ? '#94a3b8' : '#64748b');
+          px(x, y, color);
+          if (idx % 3 === frame) {
+            px(x + 1, y, '#e2e8f0');
+          }
+        }
+      });
+    }
+
+    /**
+     * 5. TILTED GRAY MAILBOX WITH BRIGHT RED RAISED FLAG
+     */
+    function drawMailbox() {
+      const postX = 113;
+      const postTopY = 136;
+      const postBotY = 164;
+
+      for (let y = postTopY; y <= postBotY; y++) {
+        const tilt = Math.floor((y - postTopY) * 0.08);
+        pxRect(postX + tilt, y, 5, 1, '#3b1a07');
+        pxRect(postX + tilt + 1, y, 3, 1, '#6b3410');
+        px(postX + tilt + 1, y, '#8c4719');
+      }
+      pxRect(postX - 1, postBotY - 1, 9, 2, '#cbd5e1');
+
+      const mbX = 102;
+      const mbY = 123;
+      for (let row = 0; row < 14; row++) {
+        const shift = Math.floor(row * -0.35);
+        const y = mbY + row;
+        const x = mbX + shift;
+        const w = 22;
+
+        pxRect(x - 1, y, w + 2, 1, '#1e293b');
+        pxRect(x, y, w, 1, row < 4 ? '#cbd5e1' : (row < 10 ? '#94a3b8' : '#64748b'));
+        pxRect(x, y, 6, 1, '#475569');
+        px(x + 1, y, '#334155');
+      }
+      pxRect(mbX + 2, mbY - 2, 16, 2, '#f8fafc');
+      pxRect(mbX + 1, mbY - 1, 18, 1, '#cbd5e1');
+
+      // Bright Red Raised Flag
+      const flagX = mbX + 4;
+      const flagY = mbY - 9;
+      pxRect(flagX, flagY, 2, 11, '#ef4444');
+      pxRect(flagX + 2, flagY, 5, 4, '#dc2626');
+      pxRect(flagX + 2, flagY, 4, 2, '#f87171');
+      pxRect(flagX, flagY + 10, 3, 2, '#991b1b');
+    }
+
+    /**
+     * 6. COMPLETELY STILL FROZEN GUY IN A COMICAL ICE CUBE
+     * Zero movement across all frames—frozen solid on the shoveled path.
+     */
+    function drawFrozenCharacter() {
+      const x = 145;
+      const y = 113;
+
+      // Ground shadow beneath the heavy ice block
+      pxRect(x - 3, y + 41, 32, 3, '#475569');
+      pxRect(x - 1, y + 42, 28, 2, '#334155');
+
+      // Back wall of translucent ice cube
+      pxRect(x - 2, y - 3, 30, 44, '#0284c7');
+      pxRect(x - 1, y - 2, 28, 42, '#7dd3fc');
+      pxRect(x + 1, y, 24, 38, '#bae6fd');
+
+      // Blue winter pants (frozen mid-stride)
+      pxRect(x + 6, y + 29, 5, 9, '#1e3a8a');
+      pxRect(x + 7, y + 29, 3, 8, '#1d4ed8');
+      pxRect(x + 14, y + 29, 5, 9, '#1e3a8a');
+      pxRect(x + 15, y + 29, 3, 8, '#1d4ed8');
+      pxRect(x + 5, y + 37, 6, 2, '#172554');
+      pxRect(x + 14, y + 37, 6, 2, '#172554');
+
+      // Maroon winter coat/sweater
+      pxRect(x + 4, y + 16, 18, 14, '#450a0a');
+      pxRect(x + 5, y + 17, 16, 12, '#7f1d1d');
+      pxRect(x + 6, y + 18, 12, 10, '#991b1b');
+      pxRect(x + 2, y + 20, 4, 6, '#7f1d1d');
+      pxRect(x + 2, y + 24, 3, 3, '#fecaca');
+
+      // Rosy chilled round face
+      const headX = x + 6;
+      const headY = y + 3;
+      pxRect(headX + 1, headY, 12, 14, '#fda4af');
+      pxRect(headX, headY + 2, 14, 10, '#fecdd3');
+      pxRect(headX + 2, headY + 1, 10, 12, '#ffe4e6');
+
+      // Wide shocked eyes looking toward the mailbox
+      pxRect(headX + 2, headY + 3, 4, 4, '#ffffff');
+      pxRect(headX + 2, headY + 3, 4, 1, '#94a3b8');
+      pxRect(headX + 7, headY + 3, 4, 4, '#ffffff');
+      pxRect(headX + 7, headY + 3, 4, 1, '#94a3b8');
+      px(headX + 2, headY + 5, '#0f172a');
+      px(headX + 7, headY + 5, '#0f172a');
+
+      // Frozen clenched/chattering-teeth grimace
+      const mouthY = headY + 9;
+      pxRect(headX + 2, mouthY, 9, 3, '#0f172a');
+      pxRect(headX + 3, mouthY + 1, 7, 2, '#ffffff');
+      px(headX + 4, mouthY + 1, '#334155');
+      px(headX + 6, mouthY + 1, '#334155');
+      px(headX + 8, mouthY + 1, '#334155');
+
+      // Translucent cyan ice glaze over the character
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.34)';
+      ctx.fillRect(x, y - 1, 26, 40);
+
+      // Faceted ice cube edges & bevel highlights
+      pxRect(x - 1, y - 2, 28, 2, '#e0f2fe');
+      pxRect(x, y - 2, 24, 1, '#ffffff');
+      pxRect(x - 1, y - 2, 2, 42, '#e0f2fe');
+      pxRect(x - 1, y, 1, 36, '#ffffff');
+      pxRect(x - 1, y + 39, 28, 2, '#0369a1');
+      pxRect(x + 26, y - 2, 2, 43, '#0284c7');
+
+      // Crisp static ice shine streaks
+      for (let i = 0; i < 6; i++) {
+        px(x + 3 + i, y + 6 - i, '#ffffff');
+        px(x + 17 + i, y + 32 - i, '#ffffff');
+      }
+
+      // Small frozen icicles on the ice cube edges
+      pxRect(x + 2, y - 1, 2, 3, '#ffffff');
+      px(x + 2, y + 2, '#bae6fd');
+      pxRect(x + 21, y - 1, 2, 4, '#ffffff');
+      px(x + 22, y + 3, '#e0f2fe');
+      pxRect(x + 27, y + 6, 2, 4, '#bae6fd');
+      pxRect(x + 27, y + 10, '#ffffff');
+    }
+
+    /**
+     * 7. GENTLE FALLING SNOW
+     */
+    function drawFallingSnow(frame) {
+      snowflakes.forEach((flake) => {
+        const x = (flake.baseX + frame * flake.driftX + W) % W;
+        const y = (flake.baseY + frame * flake.speedY) % 172;
+
+        px(x, y, '#f8fafc');
+        if (flake.big) {
+          px(x + 1, y, '#cbd5e1');
+          px(x, y + 1, '#94a3b8');
+        }
+      });
+    }
+
+    /**
+     * RENDER COMPLETE SCENE FOR FRAME (0, 1, 2)
+     */
+    function renderScene(frame) {
+      ctx.clearRect(0, 0, W, H);
+
+      drawSky(frame);
+      drawPineTree(174, 98, 52, 16, 5);
+      drawGroundAndPath();
+
+      // Left forest (4 pine trees)
+      drawPineTree(16, 112, 86, 22, 1);
+      drawPineTree(46, 113, 62, 18, 2);
+      drawPineTree(86, 116, 74, 21, 3);
+      drawPineTree(122, 121, 78, 19, 4);
+
+      // Cabin with flickering fireplace window & curly chimney smoke
+      drawCabin(frame);
+
+      // Right forest (3 pine trees)
+      drawPineTree(224, 118, 84, 20, 6);
+      drawPineTree(264, 117, 76, 19, 7);
+      drawPineTree(298, 123, 86, 21, 8);
+
+      drawMailbox();
+      drawFrozenCharacter();
+      drawFallingSnow(frame);
+    }
+
+    function loop(timestamp) {
+      if (!lastTimestamp) lastTimestamp = timestamp;
+      const dt = timestamp - lastTimestamp;
+      lastTimestamp = timestamp;
+
+      accumulator += dt;
+      if (accumulator >= FRAME_INTERVAL) {
+        accumulator %= FRAME_INTERVAL;
+        currentFrame = (currentFrame + 1) % 3;
+        renderScene(currentFrame);
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    window.onload = () => {
+      renderScene(0);
+      requestAnimationFrame(loop);
+    };
+  </script>
+</body>
+</html>
